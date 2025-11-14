@@ -316,7 +316,7 @@ def run_invoice_extraction():
     **Provide:**  
     1️⃣ Gemini API Key  
     2️⃣ Google Vision JSON credentials  
-    3️⃣ Folder path containing invoices (.pdf/.jpg/.png)  
+    3️⃣ Invoice files to process (.pdf/.jpg/.png)  
     4️⃣ GSTIN of the Buyer / Company being audited
     """
     )
@@ -328,7 +328,7 @@ def run_invoice_extraction():
         st.subheader("Inputs")
         gemini_key = st.text_input("Gemini API Key", type="password")
         gcp_key_file = st.file_uploader("Upload Google Vision JSON key file", type=["json"])
-        folder_path = st.text_input("Folder path containing invoices (local path)")
+        uploaded_files = st.file_uploader("Upload invoice files", type=["pdf", "jpg", "jpeg", "png", "tiff"], accept_multiple_files=True)
         buyer_gstin = st.text_input("Enter Buyer GSTIN (the company's GSTIN being audited)").strip().upper()
         start_btn = st.button("Start Processing")
 
@@ -342,8 +342,8 @@ def run_invoice_extraction():
             if not gcp_key_file:
                 st.error("Upload Google Vision JSON credentials file.")
                 st.stop()
-            if not folder_path or not os.path.isdir(folder_path):
-                st.error("Provide a valid local folder path.")
+            if not uploaded_files:
+                st.error("Please upload at least one invoice file.")
                 st.stop()
             if not buyer_gstin:
                 st.error("Enter the Buyer GSTIN (your company's GSTIN).")
@@ -354,18 +354,25 @@ def run_invoice_extraction():
             with open(creds_path, "wb") as f:
                 f.write(gcp_key_file.read())
 
-            files = [f for f in os.listdir(folder_path) if f.lower().endswith((".pdf", ".jpg", ".jpeg", ".png", ".tiff"))]
-            st.info(f"Found {{len(files)}} invoice files.")
+            st.info(f"Found {{len(uploaded_files)}} invoice files.")
             progress = st.progress(0)
             status_text = st.empty()
 
             results = []
             gstin_cache = {{}}  # cache for GSTIN API results
             extracted_gstins = set()
+            
+            temp_dir = os.path.join(os.getcwd(), "temp_invoices")
+            os.makedirs(temp_dir, exist_ok=True)
 
-            for idx, fname in enumerate(files, start=1):
-                status_text.info(f"Processing {{fname}} ({{idx}}/{{len(files)}})")
-                file_path_full = os.path.join(folder_path, fname)
+            for idx, uploaded_file in enumerate(uploaded_files, start=1):
+                fname = uploaded_file.name
+                status_text.info(f"Processing {{fname}} ({{idx}}/{{len(uploaded_files)}})")
+                
+                file_path_full = os.path.join(temp_dir, fname)
+                with open(file_path_full, "wb") as f:
+                    f.write(uploaded_file.getbuffer())
+
                 # 1) extract text (pdf direct or OCR)
                 raw_text = extract_text_any(file_path_full, creds_path)
                 if not raw_text or raw_text.strip()=="":
@@ -433,7 +440,7 @@ def run_invoice_extraction():
                 }}
                 results.append(row)
 
-                progress.progress(int(idx/len(files)*100))
+                progress.progress(int(idx/len(uploaded_files)*100))
 
             status_text.success("Extraction & AI parsing done. Now validating GSTINs (unique only).")
 
@@ -471,20 +478,28 @@ def run_invoice_extraction():
             # Replace NaN dates with empty string (we already normalized to DD-MM-YYYY)
             df["InvoiceDate"] = df["InvoiceDate"].fillna("")
 
-            # Save Excel
-            out_fname = os.path.join(folder_path, "Purchase Invoices.xlsx")
-            try:
-                df.to_excel(out_fname, index=False)
-                st.success(f"Saved Excel: {{out_fname}}")
-            except Exception as e:
-                st.error(f"Failed to save Excel: {{e}}")
+            # Save Excel to in-memory buffer
+            output = io.BytesIO()
+            with pd.ExcelWriter(output, engine='openpyxl') as writer:
+                df.to_excel(writer, index=False, sheet_name='Purchase Invoices')
+            
+            st.success("Processing complete. You can now download the Excel file.")
+            st.download_button(
+                label="Download Purchase Invoices.xlsx",
+                data=output.getvalue(),
+                file_name="Purchase Invoices.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            )
 
             st.dataframe(df)
             # cleanup
             try:
                 os.remove(creds_path)
-            except:
-                pass
+                for f in os.listdir(temp_dir):
+                    os.remove(os.path.join(temp_dir, f))
+                os.rmdir(temp_dir)
+            except Exception as e:
+                st.warning(f"Could not clean up temporary files: {{e}}")
 
             st.info("Done.")
 
