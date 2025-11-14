@@ -1,0 +1,10 @@
+streamlit
+pandas
+numpy
+python-dateutil
+openpyxl
+rapidfuzz
+PyMuPDF
+requests
+google-generativeai
+google-cloud-vision
